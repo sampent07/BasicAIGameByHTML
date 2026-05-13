@@ -1,0 +1,416 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Tower Defense Maze</title>
+  <style>
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      background-color: #f0f4f8;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      margin: 0;
+    }
+
+    #ui {
+      text-align: center;
+      margin: 20px;
+      padding: 15px;
+      background-color: #ffffff;
+      border-radius: 12px;
+      box-shadow: 0px 8px 16px rgba(0, 0, 0, 0.15);
+      max-width: 350px;
+    }
+
+    #ui span {
+      font-size: 20px;
+      font-weight: bold;
+      margin-bottom: 10px;
+      display: block;
+    }
+
+    #mode-buttons {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    button {
+      padding: 12px 24px;
+      background-color: #4CAF50;
+      color: white;
+      font-size: 18px;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      box-shadow: 0px 4px 6px rgba(0, 0, 0, 0.2);
+      transition: background-color 0.3s, transform 0.2s ease-in-out;
+      width: 100%;
+    }
+
+    button:hover {
+      background-color: #45a049;
+      transform: translateY(-2px);
+    }
+
+    button:active {
+      background-color: #3e8e41;
+      transform: translateY(1px);
+    }
+
+    .button-section {
+      margin-bottom: 15px;
+    }
+
+    canvas {
+      background: #f1f1f1;
+      border: 3px solid #333;
+      border-radius: 8px;
+      box-shadow: 0px 4px 6px rgba(0, 0, 0, 0.1);
+      margin-top: 20px;
+    }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <span id="gold">Gold: 20</span>
+    <span id="lives">Lives: 10</span>
+
+    <div class="button-section" id="mode-buttons">
+      <button onclick="selectMode('wall')">Build Wall (1g)</button>
+      <button onclick="selectMode('tower')">Build Tower (5g)</button>
+      <button onclick="selectMode('remove')">Remove</button>
+    </div>
+
+    <div class="button-section">
+      <button onclick="startGame()">Start Game</button>
+      <button onclick="restartGame()">Restart Game</button>
+    </div>
+  </div>
+
+  <canvas id="gameCanvas" width="800" height="600"></canvas>
+  <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const rows = 15, cols = 20, cellSize = 40;
+    let gold = 20, lives = 10, started = false, mode = 'wall';
+    const start = { x: 0, y: 7 };
+    let goal = randomGoal();
+    const grid = Array.from({ length: rows }, () => Array(cols).fill('empty'));
+    grid[start.y][start.x] = 'start';
+    grid[goal.y][goal.x] = 'goal';
+    placeInitialWalls(25);
+    const enemies = [], towers = [], arrows = [];
+    let spawnTimer = 0;
+    let round = 1;
+    let roundData = {
+      1: { total: 5, spawnDelay: 200, hp: 20 },
+      2: { total: 5, spawnDelay: 133, hp: 30 },
+      3: { total: 5, spawnDelay: 133, hp: 40 },
+      4: { total: 1, spawnDelay: 200, hp: 50 }
+    };
+    let enemiesSpawned = 0;
+    let waitingNextRound = false;
+
+
+function selectMode(m) { mode = m; }
+function updateUI() {
+  document.getElementById('gold').innerText = 'Gold: ' + gold;
+  document.getElementById('lives').innerText = 'Lives: ' + lives;
+}
+
+canvas.addEventListener('click', event => {
+  const rect = canvas.getBoundingClientRect();
+  const x = Math.floor((event.clientX - rect.left) / cellSize);
+  const y = Math.floor((event.clientY - rect.top) / cellSize);
+  if (x < 0 || y < 0 || x >= cols || y >= rows) return;
+  if (grid[y][x] === 'start' || grid[y][x] === 'goal') return;
+
+  if (mode === 'wall' && grid[y][x] === 'empty' && gold >= 1) {
+    grid[y][x] = 'wall';
+    if (!aStar(start, goal)) {
+      grid[y][x] = 'empty'; alert('Path blocked!');
+    } else {
+      gold--; updateUI(); updateAllEnemyPaths();
+    }
+  }
+  if (mode === 'tower' && grid[y][x] === 'wall' && gold >= 5) {
+    grid[y][x] = 'tower'; towers.push({ x, y, cooldown: 0 });
+    gold -= 5; updateUI(); updateAllEnemyPaths();
+  }
+  if (mode === 'remove') {
+    if (grid[y][x] === 'wall') {
+      grid[y][x] = 'empty';
+      updateAllEnemyPaths();
+    } else if (grid[y][x] === 'tower') {
+      grid[y][x] = 'wall';
+      const idx = towers.findIndex(t => t.x === x && t.y === y);
+      if (idx !== -1) towers.splice(idx, 1);
+      updateAllEnemyPaths();
+    }
+  }
+});
+
+function startGame() {
+  if (!started) {
+    if (!aStar(start, goal)) { alert('No valid path!'); return; }
+    started = true;
+    spawnTimer = 0;
+    round = 1;
+    enemiesSpawned = 0;
+    updateUI();
+  }
+}
+
+
+function updateAllEnemyPaths() {
+  enemies.forEach(e => {
+    const gx = Math.floor(e.pos.x / cellSize), gy = Math.floor(e.pos.y / cellSize);
+    const raw = buildPath({ x: gx, y: gy }, goal);
+    e.path = raw ? raw.map(p => ({ x: p.x*cellSize+cellSize/2, y: p.y*cellSize+cellSize/2 })) : [];
+    e.idx = 0;
+  });
+}
+
+function buildPath(s, g) {
+  const path = aStar(s, g);
+  return path || null;
+}
+
+function gameLoop() {
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  drawGrid(); drawTowers(); drawEnemies(); drawArrows();
+
+  if (started) {
+    if (started && !waitingNextRound) {
+      if (enemiesSpawned < roundData[round].total && spawnTimer <= 0) {
+        const raw = buildPath(start, goal);
+        if (raw) {
+          const path = raw.map(p => ({ x: p.x * cellSize + cellSize / 2, y: p.y * cellSize + cellSize / 2 }));
+          const hp = roundData[round].hp;
+          enemies.push({ pos: { ...path[0] }, path, idx: 0, speed: (1 * cellSize) / 60, hp, maxHp: hp });
+          spawnTimer = roundData[round].spawnDelay;
+          enemiesSpawned++;
+        }
+      } else {
+        spawnTimer--;
+      }
+
+      // Kiểm tra kết thúc round
+      if (round < 4) {
+        if (enemiesSpawned >= roundData[round].total && enemies.length === 0) {
+          waitingNextRound = true;
+          alert(`Round ${round} complete! Click OK to start Round ${round + 1}`);
+          round++;
+          enemiesSpawned = 0;
+          spawnTimer = 0;
+          waitingNextRound = false;
+        }
+      } else {
+        // Round 4 (enemies[0])
+        if (enemies.length === 0) {
+          // All enemies defeated in Round 4 → win
+          alert("🎉 You win! Congratulations!");
+          started = false;
+          restartGame();
+        } else if (enemies[0].idx >= enemies[0].path.length) {
+          // Enemy reaches goal → game over
+          alert('Game Over! Restarting from Round 1');
+          started = false;
+          requestAnimationFrame(() => restartGame());
+        }
+      }
+
+    }
+
+    // Update enemies
+    for (let i = enemies.length - 1; i >= 0; i--) {
+      const e = enemies[i];
+      if (e.idx < e.path.length) {
+        const tgt = e.path[e.idx];
+        const dx = tgt.x - e.pos.x, dy = tgt.y - e.pos.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < e.speed) {
+          e.pos = { ...tgt };
+          e.idx++;
+        } else {
+          e.pos.x += dx / dist * e.speed;
+          e.pos.y += dy / dist * e.speed;
+        }
+
+        e.hp -= 0.01;
+        if (e.hp <= 0) {
+          gold++; updateUI(); enemies.splice(i, 1);
+          continue;
+        }
+
+      } else {
+        lives--;
+        updateUI();
+        enemies.splice(i, 1);
+        if (lives <= 0) {
+          alert('Game Over! Restarting from Round 1');
+          requestAnimationFrame(() => restartGame());
+        }
+      }
+    }
+
+    // Towers shoot arrows
+    towers.forEach(t => {
+      if (t.cooldown > 0) { t.cooldown--; return; }
+      const tx = t.x*cellSize + cellSize/2, ty = t.y*cellSize + cellSize/2;
+      for (const e of enemies) {
+        const dx = e.pos.x - tx, dy = e.pos.y - ty;
+        const dist = Math.hypot(dx, dy);
+        if (dist <= (3*cellSize)) {  // Bán kính bắn chính xác hơn
+          const angle = Math.atan2(dy, dx);
+          arrows.push({ x: tx, y: ty, vx: Math.cos(angle)*5, vy: Math.sin(angle)*5, target: e });
+          t.cooldown = 30;
+          break;
+        }
+      }
+    });
+
+    // Update arrows
+    arrows.forEach((a, i) => {
+      a.x += a.vx; a.y += a.vy;
+      if (Math.hypot(a.x - a.target.pos.x, a.y - a.target.pos.y) < 8) {
+        a.target.hp--; arrows.splice(i,1);
+        if (a.target.hp <= 0) {
+          gold++; updateUI(); enemies.splice(enemies.indexOf(a.target),1);
+        }
+      }
+      if (a.x < 0 || a.y < 0 || a.x > canvas.width || a.y > canvas.height) arrows.splice(i,1);
+    });
+  }
+
+  requestAnimationFrame(gameLoop);
+}
+requestAnimationFrame(gameLoop);
+
+function drawGrid() {
+  for (let y=0; y<rows; y++) for (let x=0; x<cols; x++) {
+    const cell=grid[y][x];
+    ctx.fillStyle = cell==='wall'?'#999':cell==='tower'?'gray':cell==='start'?'green':cell==='goal'?'red':'white';
+    ctx.fillRect(x*cellSize, y*cellSize, cellSize, cellSize);
+    ctx.strokeStyle='#ccc'; ctx.strokeRect(x*cellSize, y*cellSize, cellSize, cellSize);
+  }
+}
+
+function drawTowers() {
+  towers.forEach(t => {
+    const px=t.x*cellSize+cellSize/2, py=t.y*cellSize+cellSize/2;
+    ctx.fillStyle='black';
+    ctx.beginPath(); ctx.arc(px,py,8,0,2*Math.PI); ctx.fill();
+    ctx.strokeStyle='sienna'; ctx.lineWidth=2;
+    ctx.beginPath(); ctx.arc(px,py,12,Math.PI/4,3*Math.PI/4); ctx.stroke();
+    ctx.lineWidth=1;
+  });
+}
+
+function drawEnemies() {
+  enemies.forEach(e => {
+    ctx.fillStyle='purple';
+    ctx.beginPath(); ctx.arc(e.pos.x,e.pos.y,10,0,2*Math.PI); ctx.fill();
+    const bw=30, bh=5;
+    ctx.fillStyle='red'; ctx.fillRect(e.pos.x-15,e.pos.y-20,bw,bh);
+    ctx.fillStyle='lime'; ctx.fillRect(e.pos.x-15,e.pos.y-20,bw*(e.hp/e.maxHp),bh);
+  });
+}
+
+function drawArrows() {
+  arrows.forEach(a => {
+    ctx.fillStyle='black';
+    ctx.beginPath(); ctx.moveTo(a.x, a.y);
+    const len = 10;
+    const angle = Math.atan2(a.vy, a.vx);
+    const ax = a.x - Math.cos(angle)*len;
+    const ay = a.y - Math.sin(angle)*len;
+    ctx.lineTo(ax, ay);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(a.x - Math.cos(angle-0.3)*5, a.y - Math.sin(angle-0.3)*5);
+    ctx.lineTo(a.x - Math.cos(angle+0.3)*5, a.y - Math.sin(angle+0.3)*5);
+    ctx.closePath(); ctx.fill();
+  });
+}
+
+function aStar(s,g) {
+  const open=[{ x:s.x,y:s.y,g:0,h:heuristic(s,g),parent:null }];
+  const closed=new Set(); const key=p=>p.x+','+p.y;
+  while(open.length) {
+    open.sort((a,b)=>(a.g+a.h)-(b.g+b.h));
+    const curr=open.shift(); const k=key(curr);
+    if (curr.x===g.x && curr.y===g.y) return buildPathArr(curr);
+    if(closed.has(k)) continue; closed.add(k);
+    [[0,1],[1,0],[0,-1],[-1,0]].forEach(([dx,dy])=>{
+      const nx=curr.x+dx, ny=curr.y+dy;
+      if(nx<0||ny<0||nx>=cols||ny>=rows) return;
+      if(grid[ny][nx]==='wall'||grid[ny][nx]==='tower') return;
+      const nk=nx+','+ny;
+      if(closed.has(nk)) return;
+      const ng=curr.g+1;
+      let exist=open.find(o=>o.x===nx&&o.y===ny);
+      if(!exist||ng<exist.g) {
+        if(exist) open.splice(open.indexOf(exist),1);
+        open.push({ x:nx,y:ny,g:ng,h:heuristic({x:nx,y:ny},g),parent:curr });
+      }
+    });
+  }
+  return false;
+  function buildPathArr(node){ const path=[]; while(node){path.unshift({x:node.x,y:node.y}); node=node.parent;} return path; }
+}
+function randomGoal() {
+  let gx, gy;
+  do {
+    gx = Math.floor(Math.random() * cols);
+    gy = Math.floor(Math.random() * rows);
+  } while (gx === start.x && gy === start.y);
+  return { x: gx, y: gy };
+}
+
+function placeInitialWalls(count) {
+  let placed = 0;
+  while (placed < count) {
+    const x = Math.floor(Math.random() * cols);
+    const y = Math.floor(Math.random() * rows);
+    if (grid[y][x] !== 'empty') continue;
+    grid[y][x] = 'wall';
+    if (!aStar(start, goal)) {
+      grid[y][x] = 'empty';
+    } else {
+      placed++;
+    }
+  }
+}
+
+function heuristic(a,b){ return Math.abs(a.x-b.x)+Math.abs(a.y-b.y); }
+function restartGame() {
+  gold = 20;
+  lives = 10;
+  started = false;
+  waitingNextRound = false;
+  round = 1;
+  enemiesSpawned = 0;
+  spawnTimer = 0;
+  enemies.length = 0;
+  towers.length = 0;
+  arrows.length = 0;
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      grid[y][x] = 'empty';
+    }
+  }
+  goal = randomGoal();
+  grid[start.y][start.x] = 'start';
+  grid[goal.y][goal.x] = 'goal';
+  placeInitialWalls(25);
+  updateUI();
+}
+</script>
+</body>
+</html>
